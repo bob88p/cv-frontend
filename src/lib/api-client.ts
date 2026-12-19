@@ -85,7 +85,10 @@ export async function checkBackendHealth(
   try {
     const response = await fetch(`${baseUrl}/health`, {
       method: "GET",
-      headers: { Accept: "application/json" },
+      headers: {
+        Accept: "application/json",
+        "ngrok-skip-browser-warning": "true",
+      },
       signal,
     });
 
@@ -168,6 +171,7 @@ export async function predictSign(
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json",
+        "ngrok-skip-browser-warning": "true",
       },
       body: JSON.stringify(payload),
       signal,
