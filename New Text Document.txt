@@ -1,0 +1,248 @@
+# Interactive browser camera + MediaPipe Hand Landmarker + Python model prediction.
+# The callback was registered by the previous cell.
+if "COLAB_CALLBACK_ID" not in globals():
+    raise RuntimeError("Run the Colab webcam bridge setup cell immediately above this one first.")
+
+_CAMERA_HTML = r"""
+<div id="__ROOT__" class="asl-colab-app">
+  <style>
+    #__ROOT__ {font-family: Inter,Arial,sans-serif;color:#e5e7eb;background:#111827;border:1px solid #374151;border-radius:18px;padding:18px;max-width:980px;margin:10px auto;}
+    #__ROOT__ .asl-head {display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
+    #__ROOT__ h2 {font-size:20px;margin:0;color:#f9fafb}
+    #__ROOT__ .asl-muted {color:#9ca3af;font-size:13px}
+    #__ROOT__ .asl-controls {display:flex;gap:9px;align-items:center;flex-wrap:wrap;margin:12px 0}
+    #__ROOT__ button,#__ROOT__ select {border:1px solid #4b5563;border-radius:10px;padding:10px 14px;background:#1f2937;color:#f9fafb;font-weight:600;cursor:pointer}
+    #__ROOT__ button.asl-primary {background:#2563eb;border-color:#2563eb}
+    #__ROOT__ button:disabled {opacity:.45;cursor:not-allowed}
+    #__ROOT__ .asl-stage {position:relative;width:100%;max-width:720px;aspect-ratio:4/3;background:#030712;border-radius:14px;overflow:hidden;margin:auto}
+    #__ROOT__ video,#__ROOT__ canvas {position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+    #__ROOT__ video,#__ROOT__ canvas {transform:scaleX(-1)}
+    #__ROOT__ .asl-bottom {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:14px}
+    #__ROOT__ .asl-stat {background:#1f2937;border:1px solid #374151;border-radius:12px;padding:10px;min-width:0}
+    #__ROOT__ .asl-stat small {display:block;color:#9ca3af;font-size:11px;margin-bottom:5px}
+    #__ROOT__ .asl-stat strong {font-size:15px;overflow-wrap:anywhere}
+    #__ROOT__ .asl-result {text-align:center;background:#172554;border:1px solid #1d4ed8;border-radius:14px;padding:15px;margin-top:12px}
+    #__ROOT__ .asl-result .ar {font-size:34px;font-weight:800;color:#fff;direction:rtl}
+    #__ROOT__ .asl-result .en {font-size:13px;color:#bfdbfe;margin-top:4px}
+    #__ROOT__ .asl-top {display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:9px}
+    #__ROOT__ .asl-chip {font-size:12px;border-radius:99px;background:#1f2937;padding:6px 10px;color:#d1d5db}
+    #__ROOT__ .asl-status {font-size:13px;color:#cbd5e1;min-height:20px;margin-top:10px;text-align:center}
+    @media(max-width:600px){#__ROOT__{padding:12px}#__ROOT__ .asl-bottom{grid-template-columns:1fr 1fr}#__ROOT__ .asl-result .ar{font-size:28px}}
+  </style>
+  <div class="asl-head">
+    <div><h2>Arabic Sign Language · Live Camera</h2><div class="asl-muted">MediaPipe Hands · 21 landmarks · Python/Keras prediction</div></div>
+    <div class="asl-muted">Google Colab</div>
+  </div>
+  <div class="asl-controls">
+    <button class="asl-primary" data-role="start">Start camera</button>
+    <button data-role="stop" disabled>Stop</button>
+    <label class="asl-muted" for="__MODE_ID__">Recognition mode</label>
+    <select id="__MODE_ID__" data-role="mode">
+      <option value="letters">Letters (MLP)</option>
+      <option value="words" __WORDS_DISABLED__>Words (LSTM)</option>
+    </select>
+  </div>
+  <div class="asl-stage"><video data-role="video" autoplay muted playsinline></video><canvas data-role="canvas"></canvas></div>
+  <div class="asl-bottom">
+    <div class="asl-stat"><small>Camera</small><strong data-role="camera-stat">Off</strong></div>
+    <div class="asl-stat"><small>Hand detected</small><strong data-role="hand-stat">No</strong></div>
+    <div class="asl-stat"><small>Landmarks / Features</small><strong data-role="feature-stat">0 / 0</strong></div>
+    <div class="asl-stat"><small>FPS</small><strong data-role="fps-stat">0</strong></div>
+    <div class="asl-stat"><small>Mode</small><strong data-role="mode-stat">Letters</strong></div>
+    <div class="asl-stat"><small>Python inference</small><strong data-role="infer-stat">Waiting</strong></div>
+  </div>
+  <div class="asl-result"><div class="ar" data-role="result-ar">—</div><div class="en" data-role="result-en">Start the camera and show a hand.</div><div class="asl-top" data-role="top"></div></div>
+  <div class="asl-status" data-role="status">Ready. Click Start camera and allow browser camera access.</div>
+</div>
+<script>
+(async () => {
+  const root = document.getElementById("__ROOT__");
+  if (!root || root.dataset.initialized === "1") return;
+  root.dataset.initialized = "1";
+  const $ = (role) => root.querySelector(`[data-role="${role}"]`);
+  const startBtn = $("start"), stopBtn = $("stop"), modeSelect = $("mode");
+  const video = $("video"), canvas = $("canvas"), ctx = canvas.getContext("2d");
+  const statusEl = $("status");
+  const CALLBACK = "__CALLBACK__";
+  const WORDS_AVAILABLE = __WORDS_AVAILABLE__;
+  const CONNECTIONS = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[0,9],[9,10],[10,11],[11,12],[0,13],[13,14],[14,15],[15,16],[0,17],[17,18],[18,19],[19,20],[5,9],[9,13],[13,17]];
+  const TASKS_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.mjs";
+  const WASM_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/wasm";
+  const MODEL_URL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+  let HandLandmarker, FilesetResolver, landmarker = null, stream = null;
+  let rafId = null, lastVideoTime = -1, lastSent = 0, busy = false;
+  let frameCount = 0, fpsStart = performance.now();
+  const MODE_INTERVAL = {letters: 400, words: 220};
+
+  function setStatus(message) { statusEl.textContent = message; }
+  function clearResult(message) {
+    $("result-ar").textContent = "—";
+    $("result-en").textContent = message || "No prediction yet.";
+    $("top").innerHTML = "";
+  }
+  function updateModeLabel() {
+    $("mode-stat").textContent = modeSelect.value === "letters" ? "Letters · MLP" : "Words · LSTM";
+    clearResult(modeSelect.value === "letters" ? "Show one hand to recognize a letter." : "Perform one complete sign; collecting a frame sequence.");
+  }
+  function drawHands(hands) {
+    if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+      canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+    }
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    for (const hand of hands) {
+      const pts = hand.map(p => [p.x * canvas.width, p.y * canvas.height]);
+      ctx.lineWidth = Math.max(2, canvas.width / 320);
+      ctx.strokeStyle = "#22c55e"; ctx.fillStyle = "#86efac";
+      for (const [a,b] of CONNECTIONS) {
+        ctx.beginPath(); ctx.moveTo(pts[a][0], pts[a][1]); ctx.lineTo(pts[b][0], pts[b][1]); ctx.stroke();
+      }
+      for (const [x,y] of pts) { ctx.beginPath(); ctx.arc(x,y,Math.max(3,canvas.width/180),0,Math.PI*2); ctx.fill(); }
+    }
+  }
+  function normalizeHand(hand) {
+    const p = hand.map(point => [point.x, point.y, point.z]);
+    const ox=p[0][0], oy=p[0][1], oz=p[0][2];
+    for (const point of p) { point[0]-=ox; point[1]-=oy; point[2]-=oz; }
+    const q=p[9];
+    const scale=Math.sqrt(q[0]*q[0]+q[1]*q[1]+q[2]*q[2])+1e-6;
+    return p.flatMap(point => [point[0]/scale,point[1]/scale,point[2]/scale]);
+  }
+  function getFeatures(hands, mode) {
+    if (mode === "letters") {
+      if (!hands.length) return new Array(63).fill(0);
+      return hands[0].flatMap(p => [p.x,p.y,p.z]); // Python applies the notebook's normalize_landmarks function.
+    }
+    const out = new Array(126).fill(0);
+    const ordered = [...hands].sort((a,b) => a[0].x-b[0].x).slice(0,2);
+    ordered.forEach((hand, index) => {
+      const normalized = normalizeHand(hand);
+      for (let j=0; j<63; j++) out[index*63+j] = normalized[j];
+    });
+    return out;
+  }
+  function showPrediction(data) {
+    if (!data) return;
+    if (data.ok === false) { $("infer-stat").textContent = "Error"; $("result-en").textContent = data.message || "Python inference failed."; return; }
+    $("infer-stat").textContent = "Connected";
+    if (data.found === false) { $("result-ar").textContent = "—"; $("result-en").textContent = data.message || "No hand detected."; $("top").innerHTML = ""; return; }
+    if (data.mode === "words" && data.predicted === false) {
+      $("result-ar").textContent = `${data.frames}/${data.total_frames}`;
+      $("result-en").textContent = data.message || "Collecting frames…";
+      return;
+    }
+    if (data.predicted) {
+      $("result-ar").textContent = data.label_ar || data.label_en || "—";
+      $("result-en").textContent = `${data.label_en || ""} · softmax score ${(100*(data.confidence || 0)).toFixed(1)}%`;
+      $("top").innerHTML = (data.top || []).map((item, i) => `<span class="asl-chip">${i+1}. ${item.ar} · ${(100*item.score).toFixed(1)}%</span>`).join("");
+    }
+  }
+  async function sendToPython(mode, features) {
+    if (busy) return;
+    busy = true;
+    try {
+      const response = await google.colab.kernel.invokeFunction(CALLBACK, [mode, features], {});
+      const data = response?.data?.["application/json"];
+      showPrediction(data);
+    } catch (error) {
+      $("infer-stat").textContent = "Error";
+      setStatus(`Colab callback failed: ${error.message || error}`);
+    } finally { busy = false; }
+  }
+  async function ensureLandmarker() {
+    if (!HandLandmarker) {
+      ({HandLandmarker, FilesetResolver} = await import(TASKS_URL));
+    }
+    const vision = await FilesetResolver.forVisionTasks(WASM_URL);
+    const base = {modelAssetPath: MODEL_URL};
+    const opts = {baseOptions: {...base, delegate: "GPU"}, runningMode: "VIDEO", numHands: 2,
+                  minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5};
+    try { landmarker = await HandLandmarker.createFromOptions(vision, opts); }
+    catch (gpuError) {
+      console.warn("GPU delegate unavailable; falling back to CPU", gpuError);
+      landmarker = await HandLandmarker.createFromOptions(vision, {...opts, baseOptions: {...base, delegate: "CPU"}});
+    }
+  }
+  function renderLoop() {
+    if (!stream || !landmarker) return;
+    if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+      lastVideoTime = video.currentTime;
+      const now = performance.now();
+      const result = landmarker.detectForVideo(video, now);
+      const hands = result.landmarks || [];
+      drawHands(hands);
+      $("hand-stat").textContent = hands.length ? `${hands.length} detected` : "No";
+      $("feature-stat").textContent = hands.length ? `${hands.length*21} / ${hands.length===1?63:126}` : "0 / 0";
+      frameCount++;
+      if (now - fpsStart >= 1000) { $("fps-stat").textContent = String(Math.round(frameCount*1000/(now-fpsStart))); frameCount=0; fpsStart=now; }
+      const mode = modeSelect.value;
+      if (!busy && now-lastSent >= MODE_INTERVAL[mode]) {
+        lastSent = now;
+        if (mode === "letters" && !hands.length) {
+          $("infer-stat").textContent = "Waiting for hand";
+        } else {
+          sendToPython(mode, getFeatures(hands, mode));
+        }
+      }
+    }
+    rafId = requestAnimationFrame(renderLoop);
+  }
+  async function startCamera() {
+    startBtn.disabled = true;
+    setStatus("Loading MediaPipe and requesting camera permission…");
+    try {
+      await ensureLandmarker();
+      stream = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:"user", width:{ideal:640}, height:{ideal:480}}});
+      video.srcObject = stream;
+      await video.play();
+      lastVideoTime = -1; lastSent = 0; frameCount = 0; fpsStart = performance.now();
+      $("camera-stat").textContent = "On";
+      stopBtn.disabled = false;
+      setStatus("Camera is running. Keep your hand inside the frame.");
+      rafId = requestAnimationFrame(renderLoop);
+    } catch (error) {
+      if (stream) stream.getTracks().forEach(track => track.stop());
+      stream = null;
+      startBtn.disabled = false;
+      $("camera-stat").textContent = "Off";
+      setStatus(`Could not start camera: ${error.message || error}. Check browser camera permission and try again.`);
+      if (landmarker) { landmarker.close(); landmarker = null; }
+    }
+  }
+  async function stopCamera() {
+    if (rafId !== null) cancelAnimationFrame(rafId);
+    rafId = null;
+    if (stream) stream.getTracks().forEach(track => track.stop());
+    stream = null; video.srcObject = null;
+    if (landmarker) { landmarker.close(); landmarker = null; }
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    $("camera-stat").textContent = "Off"; $("hand-stat").textContent = "No"; $("feature-stat").textContent = "0 / 0"; $("fps-stat").textContent = "0";
+    stopBtn.disabled = true; startBtn.disabled = false;
+    await sendToPython("reset", []);
+    setStatus("Camera stopped and released.");
+  }
+  startBtn.addEventListener("click", startCamera);
+  stopBtn.addEventListener("click", stopCamera);
+  modeSelect.addEventListener("change", async () => {
+    await sendToPython("reset", []);
+    updateModeLabel();
+  });
+  if (!WORDS_AVAILABLE) modeSelect.querySelector('option[value="words"]').disabled = true;
+  updateModeLabel();
+  if (!navigator.mediaDevices?.getUserMedia) {
+    setStatus("This browser/output does not expose camera access. Open the notebook in Google Colab using Chrome and allow camera access.");
+    startBtn.disabled = true;
+  }
+})();
+</script>
+"""
+
+import uuid as _uuid
+_CAMERA_ROOT = "asl-colab-" + _uuid.uuid4().hex[:10]
+_MODE_ID = _CAMERA_ROOT + "-mode"
+_CAMERA_HTML = (_CAMERA_HTML
+    .replace("__ROOT__", _CAMERA_ROOT)
+    .replace("__MODE_ID__", _MODE_ID)
+    .replace("__CALLBACK__", COLAB_CALLBACK_ID)
+    .replace("__WORDS_DISABLED__", "" if colab_words_model is not None else "disabled")
+    .replace("__WORDS_AVAILABLE__", "true" if colab_words_model is not None else "false"))
+display(HTML(_CAMERA_HTML))
